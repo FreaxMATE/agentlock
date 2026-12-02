@@ -1,5 +1,5 @@
 {
-  description = "agentlock: run Claude Code in a sandbox, simply";
+  description = "agentlock: run Claude Code in a sandbox, without thinking about it";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -11,41 +11,39 @@
 
   outputs =
     {
-      self,
       nixpkgs,
       agent-sandbox,
+      ...
     }:
     let
-      systems = [
-        "x86_64-linux"
-        "aarch64-linux"
-      ];
-      forAllSystems = nixpkgs.lib.genAttrs systems;
-      pkgsFor =
-        system:
-        import nixpkgs {
-          inherit system;
-          config.allowUnfree = true; # claude-code
-        };
+      forAllSystems =
+        f:
+        nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (
+          system:
+          f (
+            import nixpkgs {
+              inherit system;
+              config.allowUnfree = true; # claude-code
+            }
+          )
+        );
     in
     {
-      packages = forAllSystems (system: rec {
-        agentlock = import ./nix/package.nix {
-          pkgs = pkgsFor system;
-          agentSandboxSrc = agent-sandbox;
+      packages = forAllSystems (pkgs: {
+        default = import ./nix/package.nix {
+          inherit pkgs;
+          agentSandbox = agent-sandbox;
         };
-        default = agentlock;
       });
 
-      # Builds agentlock from the pkgs of your system, so the sandbox uses
-      # the same nixpkgs (and the same claude-code) as everything else.
-      overlays.default = final: _prev: {
-        agentlock = import ./nix/package.nix {
-          pkgs = final;
-          agentSandboxSrc = agent-sandbox;
-        };
-      };
+      homeManagerModules.default = import ./nix/module.nix { inherit agent-sandbox; };
 
-      homeManagerModules.default = import ./nix/home-manager.nix { inherit self agent-sandbox; };
+      checks.x86_64-linux.vm = import ./tests/vm.nix {
+        pkgs = import nixpkgs {
+          system = "x86_64-linux";
+          config.allowUnfree = true;
+        };
+        agentSandbox = agent-sandbox;
+      };
     };
 }

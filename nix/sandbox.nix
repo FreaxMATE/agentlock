@@ -1,91 +1,78 @@
-# Builds one sandbox launcher from a resolved settings file.
-#
-# The agentlock CLI merges the defaults, the global config and the project's
-# .agentlock.toml, keeps only the parts that need a build (agent, packages,
-# network), writes them to a JSON file and runs:
-#
-#   nix-build <this file> --arg pkgs ... --argstr settingsFile /path/settings.json
-#
-# Everything else (which files to hide, extra folders, secrets, git rules) is
-# decided at launch time and costs no rebuild.
+# One sandbox for one set of rules: agentlock's settings turned into
+# agent-sandbox.nix's mkSandbox arguments. The agentlock command writes the
+# settings (see sandbox_settings in agentlock.py) and builds this file.
 {
   pkgs,
-  agentSandbox, # the (patched) agent-sandbox.nix source
+  agentSandbox,
   settingsFile ? null,
   settings ? builtins.fromJSON (builtins.readFile settingsFile),
 }:
 let
-  lib = pkgs.lib;
-  sbx = import agentSandbox { inherit pkgs; };
-  inSandbox = import ./in-sandbox.nix { inherit pkgs; };
-
-  # Agent profiles. Adding another agent (codex, gemini, ...) means adding an
-  # entry here: the package, the binary, the state it keeps in $HOME and the
-  # domains it needs when the network is restricted.
-  agents = {
-    claude = {
-      pkg = pkgs.claude-code;
-      bin = "claude";
-      rwDirs = [ "$HOME/.claude" ];
-      # Keeps .claude.json inside ~/.claude (see agent-sandbox README).
-      env.CLAUDE_CONFIG_DIR = "$HOME/.claude";
-      domains = [
-        "anthropic.com"
-        "claude.com"
-        "claude.ai"
-      ];
-    };
+  inherit (pkgs) lib;
+  s = settings;
+  git = import ./git.nix {
+    inherit pkgs;
+    rules = s.git;
   };
 
-  agent = agents.${settings.agent} or (throw "agentlock: unknown agent '${settings.agent}'. Known: ${lib.concatStringsSep ", " (builtins.attrNames agents)}");
-
-  # "python3Packages.numpy" -> pkgs.python3Packages.numpy
-  resolvePackage =
+  package =
     name:
-    let
-      path = lib.splitString "." name;
-    in
-    if lib.hasAttrByPath path pkgs then
-      lib.getAttrFromPath path pkgs
-    else
-      throw "agentlock: there is no package called '${name}' in nixpkgs (search on https://search.nixos.org/packages)";
+    lib.attrByPath (lib.splitString "." name) (throw
+      "agentlock: nixpkgs has no package '${name}' (see https://search.nixos.org/packages)"
+    ) pkgs;
 
-  # What Claude starts as inside the sandbox: a small entry script that loads
-  # the per-launch environment, then runs the agent.
+  # Prepared by nix/package.nix: nix-ld libraries and fonts.conf.
+  storePath = p: { outPath = builtins.storePath p; };
+
+  # Loads the per-start variables (.env values, git identity, VS Code's
+  # variables), then runs Claude, or bash for `agentlock shell`.
   entry = pkgs.writeShellScriptBin "agentlock-entry" ''
-    if [ -r /etc/agentlock/env ]; then
-      set -a
-      . /etc/agentlock/env
-      set +a
-    fi
-    export GIT_CONFIG_GLOBAL=${inSandbox.gitconfig}
-    if [ "''${AGENTLOCK_MODE:-agent}" = shell ]; then
-      unset AGENTLOCK_MODE
+    eval "$AGENTLOCK_ENV"
+    unset AGENTLOCK_ENV
+    if [ "''${AGENTLOCK_SHELL:-}" = 1 ]; then
+      unset AGENTLOCK_SHELL
       exec bash "$@"
     fi
-    unset AGENTLOCK_MODE
-    exec ${agent.pkg}/bin/${agent.bin} "$@"
+    exec ${lib.getExe pkgs.claude-code} "$@"
   '';
 
-  domains =
-    if settings.network.mode == "open" then
-      null
-    else if settings.network.mode == "allowlist" then
-      lib.unique (agent.domains ++ settings.network.domains)
-    else if settings.network.mode == "off" then
-      agent.domains
-    else
-      throw "agentlock: network.mode must be \"open\", \"allowlist\" or \"off\", not '${settings.network.mode}'";
+  claudeDomains = [
+    "anthropic.com"
+    "claude.com"
+    "claude.ai"
+  ];
 in
-sbx.mkSandbox {
+(import agentSandbox { inherit pkgs; }).mkSandbox {
   pkg = entry;
   binName = "agentlock-entry";
-  outName = "agentlock-${settings.agent}";
-  # The git wrapper comes first so it shadows the real git on PATH.
-  allowedPackages = [ inSandbox.git ] ++ map resolvePackage settings.packages;
-  rwDirs = agent.rwDirs;
-  env = agent.env;
-  workspaceDir = "$AGENTLOCK_WORKSPACE";
-  allowedDomains = domains;
-  allowedHostPorts = settings.network.hostPorts;
+  outName = "agentlock-claude";
+  # The git guard comes first, so it is the git on PATH.
+  allowedPackages = [ git.wrapper ] ++ map package s.packages ++ map storePath s.storePaths;
+  rwDirs = [ "$HOME/.claude" ] ++ s.rwDirs;
+  inherit (s)
+    rwFiles
+    roDirs
+    roFiles
+    maskedFiles
+    ;
+  env = s.env // {
+    CLAUDE_CONFIG_DIR = "$HOME/.claude";
+    # Also for the real git binary, which then cannot push either.
+    GIT_CONFIG_GLOBAL = "${git.config}";
+    # Your git name and email (empty when you have none).
+    GIT_AUTHOR_NAME = "$AGENTLOCK_GIT_NAME";
+    GIT_COMMITTER_NAME = "$AGENTLOCK_GIT_NAME";
+    GIT_AUTHOR_EMAIL = "$AGENTLOCK_GIT_EMAIL";
+    GIT_COMMITTER_EMAIL = "$AGENTLOCK_GIT_EMAIL";
+    AGENTLOCK_ENV = "$AGENTLOCK_ENV";
+    LANG = "C.UTF-8";
+  };
+  allowedDomains =
+    {
+      open = null;
+      allowlist = claudeDomains ++ s.network.domains;
+      off = claudeDomains;
+    }
+    .${s.network.mode};
+  allowedHostPorts = s.network.hostPorts;
 }

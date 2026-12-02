@@ -1,0 +1,58 @@
+# Every agentlock setting with its default.
+#
+# Your rules go on top of these: for all projects in Nix
+# (programs.agentlock.settings), for one project in
+# ~/.config/agentlock/projects.toml (or with `agentlock allow ...`).
+# Lists marked "adds up" are combined across these layers; any other
+# setting is replaced by the more specific layer.
+
+[network]
+# "open": the whole internet. "allowlist": only Claude itself and `domains`.
+# "off": only Claude itself.
+mode = "open"
+# adds up. Websites allowed with mode = "allowlist"; "github.com" also
+# allows its subdomains.
+domains = []
+# adds up. Services on this computer Claude may use, e.g. 5432 for a local
+# database. Every other localhost port is blocked.
+host_ports = []
+
+[tools]
+# adds up. Programs from nixpkgs, by attribute name (search.nixos.org).
+packages = [
+  "coreutils", "findutils", "diffutils", "gnused", "gnugrep", "gawk",
+  "which", "less", "file", "tree", "procps", "patch", "curl", "wget", "jq",
+  "ripgrep", "fd", "gnutar", "gzip", "unzip", "xz", "git-lfs", "gh",
+  "gnumake", "nodejs", "python3", "uv", "fontconfig",
+]
+
+[files]
+# adds up. Folders or files outside the project Claude may read.
+read_only = []
+# adds up. Folders or files outside the project Claude may read and change.
+read_write = []
+# adds up. File names hidden anywhere in the project (they look empty).
+hide = [".env", ".env.*"]
+# Exceptions to `hide`.
+show = [".env.example", ".env.sample", ".env.template", ".env.dist"]
+
+[secrets]
+# Which keys of the project's .env Claude gets as environment variables:
+# "all", or a list of names. Claude can read every value it gets.
+inject = "all"
+# Give Claude your GitHub login (`gh auth token`) for gh and HTTPS git.
+github_token = false
+
+[git]
+allow_commit = true
+# Pushing also needs a way to log in, e.g. secrets.github_token.
+allow_push = false
+# Commit messages matching any of these (case-insensitive extended regular
+# expressions) are rejected: AI attribution, the robot emoji, the em dash.
+reject_in_commit_message = [
+  "co-authored-by:.*(claude|anthropic|openai|codex|copilot|gemini)",
+  "generated (with|by) .*(claude|codex|copilot|gemini)",
+  "noreply@anthropic",
+  "\U0001F916",
+  "\u2014",
+]

@@ -1,65 +1,122 @@
-# The agentlock command.
-{ pkgs, agentSandboxSrc }:
+# The agentlock command, with your settings baked in.
+{
+  pkgs,
+  agentSandbox, # the agent-sandbox.nix source
+  settings ? { }, # rules for every project, keys as in src/defaults.toml
+  nixLdLibraries ? [ ], # libraries for prebuilt programs (pip wheels, uv's Pythons)
+  fonts ? [ ], # fonts for matplotlib and others
+}:
 let
-  lib = pkgs.lib;
-  version = "0.1.1";
+  inherit (pkgs) lib;
+  version = "0.2.0";
+  python = pkgs.python3.withPackages (ps: [
+    ps.tomlkit
+    ps.python-dotenv
+  ]);
+  defaults = builtins.fromTOML (builtins.readFile ../src/defaults.toml);
 
-  # agent-sandbox.nix plus one small patch: a runtime list of extra
-  # bubblewrap arguments, which agentlock uses to hide .env files and lock
-  # parts of ~/.claude.
-  agentSandbox = pkgs.applyPatches {
-    name = "agent-sandbox-agentlock";
-    src = agentSandboxSrc;
-    patches = [ ../patches/extra-bwrap-args.patch ];
+  nixLd = nixLdLibraries != [ ];
+  nixLdEnv = pkgs.buildEnv {
+    name = "agentlock-nix-ld-libraries";
+    paths = map lib.getLib nixLdLibraries;
+    pathsToLink = [ "/lib" ];
+    ignoreCollisions = true;
+  };
+  fontsConf = pkgs.makeFontsConf { fontDirectories = fonts; };
+
+  # Shared from your computer into every sandbox. Paths that do not exist
+  # on your computer are left out at start.
+  host = {
+    storePaths =
+      lib.optionals nixLd [
+        "${nixLdEnv}"
+        "${lib.getLib pkgs.stdenv.cc.libc}"
+      ]
+      ++ lib.optional (fonts != [ ]) "${fontsConf}";
+    env = {
+      # The sandbox's own uv cache: your real one feeds code into programs
+      # that run outside the sandbox.
+      UV_CACHE_DIR = "$HOME/.cache/agentlock/uv";
+      UV_LINK_MODE = "copy";
+    }
+    // lib.optionalAttrs nixLd {
+      NIX_LD = pkgs.stdenv.cc.bintools.dynamicLinker;
+      NIX_LD_LIBRARY_PATH = "${nixLdEnv}/lib";
+    }
+    // lib.optionalAttrs (fonts != [ ]) { FONTCONFIG_FILE = "${fontsConf}"; };
+    # nix-ld's loader: what prebuilt programs start with.
+    roFiles = lib.optionals nixLd [
+      "/lib64/ld-linux-x86-64.so.2"
+      "/lib/ld-linux-aarch64.so.1"
+    ];
+    # uv's settings and the Pythons you installed with it (so the project's
+    # .venv works inside too). Install new Pythons outside the sandbox.
+    roDirs = [
+      "~/.config/uv"
+      "~/.local/share/uv/python"
+    ];
+    rwDirs = [ "~/.cache/agentlock/uv" ];
   };
 
-  # The sandbox for the default settings, built ahead of time so the first
-  # start (and every project without extra packages or network rules) is fast.
-  defaultBuildSettings = {
-    agent = "claude";
-    packages = lib.sort lib.lessThan (lib.unique (builtins.fromJSON (builtins.readFile ../src/default-packages.json)));
-    network = {
-      mode = "open";
-      domains = [ ];
-      hostPorts = [ ];
+  # Sandboxes for the default rules (with open and with filtered network),
+  # built along with agentlock: they put Claude, the default programs and
+  # the network filter in the Nix store, so a project's own sandbox later
+  # only has to build a few small files.
+  prebuilt = map prebuild [
+    "open"
+    "allowlist"
+  ];
+  prebuild =
+    mode:
+    import ./sandbox.nix {
+      inherit pkgs agentSandbox;
+      settings = {
+        packages = defaults.tools.packages ++ settings.tools.packages or [ ];
+        storePaths = [ ];
+        env = { };
+        network = {
+          inherit mode;
+          domains = [ ];
+          hostPorts = [ ];
+        };
+        roDirs = [ ];
+        roFiles = [ ];
+        rwDirs = [ ];
+        rwFiles = [ ];
+        maskedFiles = [ ];
+        git = {
+          allowCommit = true;
+          allowPush = false;
+          reject = [ ];
+        };
+      };
     };
-  };
-  defaultBuildSettingsFile = pkgs.writeText "agentlock-default-settings.json" (builtins.toJSON defaultBuildSettings);
-  defaultSandbox = import ./sandbox.nix {
-    inherit pkgs agentSandbox;
-    settings = defaultBuildSettings;
-  };
-
-  python = pkgs.python3.withPackages (ps: [ ps.tomlkit ]);
 in
 pkgs.runCommand "agentlock-${version}"
   {
     meta = {
-      description = "Run Claude Code in a sandbox (agent-sandbox.nix + bubblewrap)";
+      description = "Run Claude Code in a sandbox, without thinking about it";
       mainProgram = "agentlock";
+      license = lib.licenses.mit;
       platforms = lib.platforms.linux;
     };
-    passthru = { inherit defaultSandbox agentSandbox; };
+    passthru = { inherit prebuilt; };
   }
   ''
-    mkdir -p $out/bin $out/share/agentlock
-    cp -r ${./.} $out/share/agentlock/nix
-    cp ${../src/agentlock.toml} $out/share/agentlock/agentlock.toml
-    cp ${../src/default-packages.json} $out/share/agentlock/default-packages.json
-
+    mkdir -p $out/bin
     {
       echo "#!${python}/bin/python3 -P"
+      echo "# prebuilt sandboxes (keep their packages in the store): ${toString prebuilt}"
       cat ${../src/agentlock.py}
     } > $out/bin/agentlock
     chmod +x $out/bin/agentlock
     substituteInPlace $out/bin/agentlock \
-      --replace-fail '@sandboxNix@' "$out/share/agentlock/nix/sandbox.nix" \
-      --replace-fail '@agentSandbox@' '${agentSandbox}' \
-      --replace-fail '@nixpkgs@' '${pkgs.path}' \
-      --replace-fail '@system@' '${pkgs.stdenv.hostPlatform.system}' \
-      --replace-fail '@defaultSandbox@' '${defaultSandbox}' \
-      --replace-fail '@defaultBuildSettings@' '${defaultBuildSettingsFile}' \
-      --replace-fail '@projectTemplate@' "$out/share/agentlock/agentlock.toml" \
-      --replace-fail '@defaultPackages@' "$out/share/agentlock/default-packages.json" \
-      --replace-fail '@version@' '${version}'
+      --replace-fail @sandboxNix@ ${./.}/sandbox.nix \
+      --replace-fail @agentSandbox@ ${agentSandbox} \
+      --replace-fail @nixpkgs@ ${pkgs.path} \
+      --replace-fail @system@ ${pkgs.stdenv.hostPlatform.system} \
+      --replace-fail @git@ ${pkgs.git}/bin/git \
+      --replace-fail @defaults@ ${../src/defaults.toml} \
+      --replace-fail @global@ ${pkgs.writeText "agentlock-settings.json" (builtins.toJSON settings)} \
+      --replace-fail @host@ ${pkgs.writeText "agentlock-host.json" (builtins.toJSON host)}
   ''

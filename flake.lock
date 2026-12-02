@@ -7,11 +7,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1793867332,
-        "narHash": "sha256-YUCByGl6Mw2WN/eja9Ac9cAwPVnT5XroUjGHAmJxzBs=",
+        "lastModified": 1796030504,
+        "narHash": "sha256-ZWXog3SUwpip/qzLa2dliq6R3isHWpdmDNBVQDSxHQ4=",
         "owner": "archie-judd",
         "repo": "agent-sandbox.nix",
-        "rev": "78aad2321ed4bcede7c3ab525557ce6c68219976",
+        "rev": "b6f628e1dd1306bfea3ef365040c86e505daab4a",
         "type": "github"
       },
       "original": {
