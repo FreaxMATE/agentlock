@@ -1,14 +1,15 @@
 # Every agentlock setting with its default.
 #
 # Your rules go on top of these: for all projects in Nix
-# (programs.agentlock.settings), for one project in
-# ~/.config/agentlock/projects.toml (or with `agentlock allow ...`).
+# (programs.agentlock.settings), for one project in Nix
+# (programs.agentlock.projects) or in ~/.config/agentlock/projects.toml.
 # Lists marked "adds up" are combined across these layers; any other
 # setting is replaced by the more specific layer.
 
 [network]
-# "open": the whole internet. "allowlist": only Claude itself and `domains`.
-# "off": only Claude itself.
+# "open": every website. "allowlist": only Claude itself and `domains`.
+# "off": only Claude itself. Always HTTP and HTTPS only (through
+# agent-sandbox's proxy, which logs what it blocks).
 mode = "open"
 # adds up. Websites allowed with mode = "allowlist"; "github.com" also
 # allows its subdomains.
@@ -40,7 +41,9 @@ show = [".env.example", ".env.sample", ".env.template", ".env.dist"]
 # Which keys of the project's .env Claude gets as environment variables:
 # "all", or a list of names. Claude can read every value it gets.
 inject = "all"
-# Give Claude your GitHub login (`gh auth token`) for gh and HTTPS git.
+# Let Claude use your GitHub login (`gh auth token`) for gh and HTTPS git.
+# Claude only sees a placeholder: the proxy adds the real token to requests
+# to GitHub. Also allows github.com with mode "allowlist" or "off".
 github_token = false
 
 [git]

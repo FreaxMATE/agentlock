@@ -14,7 +14,12 @@ let
   package = import ./package.nix {
     inherit pkgs;
     agentSandbox = agent-sandbox;
-    inherit (cfg) settings nixLdLibraries fonts;
+    inherit (cfg)
+      settings
+      projects
+      nixLdLibraries
+      fonts
+      ;
   };
 in
 {
@@ -35,6 +40,15 @@ in
         tools.packages = [ "cargo" ];
       };
       description = "Rules for every project. Keys and defaults: src/defaults.toml in agentlock.";
+    };
+
+    projects = lib.mkOption {
+      type = lib.types.attrsOf (pkgs.formats.json { }).type;
+      default = { };
+      example = {
+        "~/src/thesis".files.read_only = [ "~/data/thesis" ];
+      };
+      description = "Rules for single projects, by folder (the git work tree), on top of `settings`. Projects not listed use `settings`.";
     };
 
     nixLdLibraries = lib.mkOption {

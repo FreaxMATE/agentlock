@@ -7,7 +7,10 @@ let
     inherit pkgs agentSandbox;
     nixLdLibraries = [ pkgs.zlib ];
     fonts = [ pkgs.dejavu_fonts ];
+    projects."~/project".files.hide = [ "secret.txt" ];
   };
+  # Stands in for your GitHub login on the host.
+  gh = pkgs.writeShellScriptBin "gh" "echo real-secret-token";
   # A program built for other Linux distributions: it starts through
   # /lib64/ld-linux-x86-64.so.2 and only finds libc through nix-ld.
   foreign = pkgs.runCommand "foreign-hello" { nativeBuildInputs = [ pkgs.patchelf ]; } ''
@@ -24,6 +27,7 @@ pkgs.testers.runNixOSTest {
     users.users.alice.isNormalUser = true;
     environment.systemPackages = [
       agentlock
+      gh
       pkgs.git
       pkgs.python3
     ];
@@ -64,6 +68,12 @@ pkgs.testers.runNixOSTest {
             alice("cd ~/project && agentlock shell -c " + shlex.quote(cmd) + " </dev/null", ok)
 
 
+    def rules(toml):
+        """This project's entry in projects.toml."""
+        alice("mkdir -p ~/.config/agentlock && cat > ~/.config/agentlock/projects.toml <<'EOF'\n"
+              '["/home/alice/project"]\n' + toml + "\nEOF")
+
+
     alice("""
       set -e
       git config --global user.name Alice
@@ -74,6 +84,7 @@ pkgs.testers.runNixOSTest {
       printf 'SECRET="abc 123"\\nexport OTHER=x\\nCOPY=''${HOME}\\n' > .env
       echo X=1 > sub/.env.local
       echo A=1 > .env.example
+      echo s > secret.txt
       echo hi > README.md
       cp ${foreign} hello-foreign
       echo data > ~/other/data
@@ -87,6 +98,7 @@ pkgs.testers.runNixOSTest {
     check(".env cannot copy your variables", """[ "$COPY" = '${"$"}{HOME}' ]""")
     check(".env looks empty", "[ ! -s .env ]")
     check("nested .env hidden", "[ ! -s sub/.env.local ]")
+    check("files.hide from programs.agentlock.projects", "[ ! -s secret.txt ]")
     check(".env.example visible", "grep -q A=1 .env.example")
     check(".env not writable", "echo x > .env", ok=False)
 
@@ -119,15 +131,22 @@ pkgs.testers.runNixOSTest {
 
     # Project rules
     check("localhost blocked", "curl -sf -m 5 http://127.0.0.1:8000", ok=False)
-    alice("cd ~/project && agentlock allow port 8000")
-    check("localhost allowed after allow port", "curl -sf -m 5 http://127.0.0.1:8000")
-    alice("cd ~/project && agentlock allow ro ~/other")
+    rules("network.host_ports = [8000]")
+    check("localhost allowed with host_ports", "curl -sf -m 5 http://127.0.0.1:8000")
+    rules('files.read_only = ["~/other"]')
     check("allowed folder readable", "grep -q data ~/other/data")
     check("allowed folder read-only", "touch ~/other/x", ok=False)
     check(".env in an allowed folder hidden", "[ ! -s ~/other/.env ]")
-    alice("cd ~/project && agentlock remove ro /home/alice/other")
+    rules("")
     check("removed folder invisible again", "[ ! -e ~/other ]")
-    alice("cd ~/project && agentlock network allowlist")
+    rules("secrets.github_token = true")
+    check("GitHub token only as a placeholder",
+          '[ -n "$GH_TOKEN" ] && ! env | grep -q real-secret-token')
+    with subtest("wrong setting stops the start"):
+        rules("network.typo = 1")
+        out = alice("cd ~/project && agentlock status 2>&1 || true")
+        assert "unknown setting 'network.typo'" in out, out
+    rules('network.mode = "allowlist"\nnetwork.host_ports = [8000]')
     check("allowlist sandbox starts", "true")
 
     with subtest("status"):
@@ -135,6 +154,8 @@ pkgs.testers.runNixOSTest {
         assert "8000" in out and "sub/.env.local" in out and "allowlist" in out, out
 
     with subtest("VS Code style start (claudeProcessWrapper)"):
-        alice("cd ~/project && timeout 120 agentlock /opt/vscode/claude --version </dev/null")
+        # VS Code reads Claude's messages from stdout: nothing else may be there.
+        out = alice("cd ~/project && timeout 120 agentlock /opt/vscode/claude --version </dev/null")
+        assert "Claude Code" in out and len(out.strip().splitlines()) == 1, out
   '';
 }

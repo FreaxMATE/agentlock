@@ -69,6 +69,7 @@ let
         smudge = "${pkgs.git-lfs}/bin/git-lfs smudge -- %f"
         process = "${pkgs.git-lfs}/bin/git-lfs filter-process"
         required = true
+      # GH_TOKEN is a placeholder: the proxy puts in your real token.
       [credential "https://github.com"]
         helper = "!f() { test \"$1\" = get && test -n \"$GH_TOKEN\" && echo username=x-access-token && echo \"password=$GH_TOKEN\"; }; f"
     ''

@@ -3,16 +3,13 @@
   pkgs,
   agentSandbox, # the agent-sandbox.nix source
   settings ? { }, # rules for every project, keys as in src/defaults.toml
+  projects ? { }, # rules for single projects: { "~/src/x" = { ... }; }
   nixLdLibraries ? [ ], # libraries for prebuilt programs (pip wheels, uv's Pythons)
   fonts ? [ ], # fonts for matplotlib and others
 }:
 let
   inherit (pkgs) lib;
-  version = "0.2.0";
-  python = pkgs.python3.withPackages (ps: [
-    ps.tomlkit
-    ps.python-dotenv
-  ]);
+  version = "0.3.0";
   defaults = builtins.fromTOML (builtins.readFile ../src/defaults.toml);
 
   nixLd = nixLdLibraries != [ ];
@@ -57,66 +54,94 @@ let
     ];
     rwDirs = [ "~/.cache/agentlock/uv" ];
   };
+  hostFile = pkgs.writeText "agentlock-host.json" (
+    builtins.toJSON { inherit (host) storePaths env; }
+  );
+  config = pkgs.writeText "agentlock-config.json" (
+    builtins.toJSON {
+      inherit settings projects;
+      host = { inherit (host) roDirs roFiles rwDirs; };
+    }
+  );
 
-  # Sandboxes for the default rules (with open and with filtered network),
-  # built along with agentlock: they put Claude, the default programs and
-  # the network filter in the Nix store, so a project's own sandbox later
-  # only has to build a few small files.
-  prebuilt = map prebuild [
-    "open"
-    "allowlist"
-  ];
-  prebuild =
-    mode:
-    import ./sandbox.nix {
-      inherit pkgs agentSandbox;
-      settings = {
-        packages = defaults.tools.packages ++ settings.tools.packages or [ ];
-        storePaths = [ ];
-        env = { };
-        network = {
-          inherit mode;
-          domains = [ ];
-          hostPorts = [ ];
-        };
-        roDirs = [ ];
-        roFiles = [ ];
-        rwDirs = [ ];
-        rwFiles = [ ];
-        maskedFiles = [ ];
-        git = {
-          allowCommit = true;
-          allowPush = false;
-          reject = [ ];
-        };
+  # Reads a JSON file from the store. Nix refuses to parse store paths in
+  # such a file unless their context is dropped; sandbox.nix brings it back
+  # with builtins.storePath.
+  fromJSON = "f: builtins.fromJSON (builtins.unsafeDiscardStringContext (builtins.readFile f))";
+
+  # The two Nix files the agentlock command runs: one works out a project's
+  # rules, one builds its sandbox.
+  rules = pkgs.writeText "agentlock-rules.nix" ''
+    { project, cwd, home }:
+    let fromJSON = ${fromJSON}; in
+    import ${./.}/rules.nix {
+      lib = import ${pkgs.path}/lib;
+      defaults = builtins.fromTOML (builtins.readFile ${../src/defaults.toml});
+      config = fromJSON ${config};
+      inherit project cwd home;
+    }
+  '';
+  build = pkgs.writeText "agentlock-build.nix" ''
+    { settingsFile }:
+    let fromJSON = ${fromJSON}; in
+    import ${./.}/sandbox.nix {
+      pkgs = import ${pkgs.path} {
+        system = "${pkgs.stdenv.hostPlatform.system}";
+        config.allowUnfree = true;
+      };
+      agentSandbox = ${agentSandbox};
+      settings = fromJSON settingsFile;
+      host = fromJSON ${hostFile};
+    }
+  '';
+
+  # A sandbox for the default rules, built along with agentlock: it puts
+  # Claude, the default programs and the network filter into the Nix store,
+  # so a project's own sandbox later only has to build a few small files.
+  prebuilt = import ./sandbox.nix {
+    inherit pkgs agentSandbox;
+    settings = {
+      packages = defaults.tools.packages ++ settings.tools.packages or [ ];
+      network = {
+        mode = "open";
+        domains = [ ];
+        hostPorts = [ ];
+      };
+      githubToken = false;
+      roDirs = [ ];
+      roFiles = [ ];
+      rwDirs = [ ];
+      rwFiles = [ ];
+      maskedFiles = [ ];
+      git = {
+        allowCommit = true;
+        allowPush = false;
+        reject = [ ];
       };
     };
+  };
 in
-pkgs.runCommand "agentlock-${version}"
-  {
-    meta = {
-      description = "Run Claude Code in a sandbox, without thinking about it";
-      mainProgram = "agentlock";
-      license = lib.licenses.mit;
-      platforms = lib.platforms.linux;
-    };
-    passthru = { inherit prebuilt; };
-  }
-  ''
-    mkdir -p $out/bin
-    {
-      echo "#!${python}/bin/python3 -P"
-      echo "# prebuilt sandboxes (keep their packages in the store): ${toString prebuilt}"
-      cat ${../src/agentlock.py}
-    } > $out/bin/agentlock
-    chmod +x $out/bin/agentlock
-    substituteInPlace $out/bin/agentlock \
-      --replace-fail @sandboxNix@ ${./.}/sandbox.nix \
-      --replace-fail @agentSandbox@ ${agentSandbox} \
-      --replace-fail @nixpkgs@ ${pkgs.path} \
-      --replace-fail @system@ ${pkgs.stdenv.hostPlatform.system} \
-      --replace-fail @git@ ${pkgs.git}/bin/git \
-      --replace-fail @defaults@ ${../src/defaults.toml} \
-      --replace-fail @global@ ${pkgs.writeText "agentlock-settings.json" (builtins.toJSON settings)} \
-      --replace-fail @host@ ${pkgs.writeText "agentlock-host.json" (builtins.toJSON host)}
-  ''
+pkgs.writeShellApplication {
+  name = "agentlock";
+  runtimeInputs = with pkgs; [
+    coreutils
+    findutils
+    gnugrep
+    gnused
+    git
+    jq
+  ];
+  text =
+    builtins.replaceStrings [ "@rules@" "@build@" ] [ "${rules}" "${build}" ] (
+      builtins.readFile ../src/agentlock.sh
+    )
+    + ''
+      # prebuilt sandbox (keeps its packages in the store): ${prebuilt}
+    '';
+  derivationArgs = { inherit version; };
+  meta = {
+    description = "Run Claude Code in a sandbox, without thinking about it";
+    license = lib.licenses.mit;
+    platforms = lib.platforms.linux;
+  };
+}
