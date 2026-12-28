@@ -1,5 +1,5 @@
 {
-  description = "agentlock: run Claude Code in a sandbox, without thinking about it";
+  description = "agentlock: run Claude Code in a sandbox that only sees your project";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -33,6 +33,23 @@
         default = import ./nix/package.nix {
           inherit pkgs;
           agentSandbox = agent-sandbox;
+        };
+      });
+
+      # Records demo/demo.gif: nix run .#demo
+      apps = forAllSystems (pkgs: {
+        demo = {
+          type = "app";
+          program = pkgs.lib.getExe (
+            import ./demo {
+              inherit pkgs;
+              agentlock = import ./nix/package.nix {
+                inherit pkgs;
+                agentSandbox = agent-sandbox;
+              };
+            }
+          );
+          meta.description = "Record the agentlock demo GIF";
         };
       });
 

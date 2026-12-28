@@ -9,7 +9,7 @@
 }:
 let
   inherit (pkgs) lib;
-  version = "0.3.0";
+  version = "0.3.1";
   defaults = builtins.fromTOML (builtins.readFile ../src/defaults.toml);
 
   nixLd = nixLdLibraries != [ ];
@@ -140,7 +140,7 @@ pkgs.writeShellApplication {
     '';
   derivationArgs = { inherit version; };
   meta = {
-    description = "Run Claude Code in a sandbox, without thinking about it";
+    description = "Run Claude Code in a sandbox that only sees your project";
     license = lib.licenses.mit;
     platforms = lib.platforms.linux;
   };

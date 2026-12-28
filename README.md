@@ -1,19 +1,28 @@
 # agentlock
 
-Run Claude Code in a sandbox on Linux, in the terminal and in VS Code.
+Claude Code, without access to your whole computer.
 
-Claude sees only the project it is started in. The rest of your home folder
-is invisible, `.env` files look empty, services on localhost are blocked and
-`git push` is refused. Built on
-[agent-sandbox.nix](https://github.com/archie-judd/agent-sandbox.nix) and
-[bubblewrap](https://github.com/containers/bubblewrap).
+agentlock starts Claude Code in a sandbox that holds only the project you are
+working on. Your other folders, your SSH keys and the secrets in `.env` files
+stay out of reach, and pushing to GitHub is left to you. It works in the
+terminal and in VS Code, and new projects need no setup.
+
+![Outside the sandbox the home folder and .env are visible; inside, Claude sees only the project, .env is empty and git push is refused](demo/demo.gif)
+
+**Why not Claude Code's own `/sandbox`?** It limits the shell commands Claude
+runs. agentlock runs all of Claude Code inside the sandbox, including its
+file tools, hooks and MCP servers.
+
+**How it works:** [agent-sandbox.nix](https://github.com/archie-judd/agent-sandbox.nix)
+does the sandboxing (bubblewrap and a network filter). agentlock adds the
+rules for Claude Code, per-project settings and a Home Manager module.
 
 agentlock limits what a confused or tricked agent can reach. It is not a
 hardened security boundary: for code you do not trust, use a separate VM.
 
 ## Quickstart
 
-Needs Nix with flakes.
+Needs [Nix](https://nixos.org/download/) with flakes. Tested on NixOS.
 
 **1. Try it** in any project, nothing installed:
 
@@ -88,6 +97,7 @@ agentlock shell    # a shell in the same sandbox
 
 ```sh
 nix flake check -L   # starts the sandbox in a NixOS VM and checks every rule
+nix run .#demo       # records demo/demo.gif again
 ```
 
 ## License
